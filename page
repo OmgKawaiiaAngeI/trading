@@ -1,0 +1,38 @@
+import { createClient } from '@supabase/supabase-js';
+
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
+
+const STARTING_BALANCE = 500;
+
+export default async function Home() {
+  const { data: trades } = await supabase.from('trades').select('*').order('opened_at', { ascending: false });
+  const closed = (trades || []).filter(t => t.status === 'closed');
+  const realizedPnl = closed.reduce((s, t) => s + Number(t.pnl), 0);
+  const winRate = closed.length ? (closed.filter(t => Number(t.pnl) > 0).length / closed.length) * 100 : null;
+
+  return (
+    <main style={{ fontFamily: 'ui-monospace, monospace', background: '#0B0F14', color: '#E7ECF2', minHeight: '100vh', padding: 40 }}>
+      <h1>Trading Journal</h1>
+      <p>Balance: ${(STARTING_BALANCE + realizedPnl).toFixed(2)} · Realized P/L: ${realizedPnl.toFixed(2)} · Win rate: {winRate === null ? '—' : winRate.toFixed(0) + '%'}</p>
+      <table style={{ width: '100%', marginTop: 20, borderCollapse: 'collapse' }}>
+        <thead>
+          <tr style={{ textAlign: 'left', borderBottom: '1px solid #333' }}>
+            <th>Instrument</th><th>Dir</th><th>Entry</th><th>Stop</th><th>Target</th><th>Qty</th><th>Status</th><th>P/L</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(trades || []).map(t => (
+            <tr key={t.id} style={{ borderBottom: '1px solid #1c232c' }}>
+              <td>{t.instrument}</td><td>{t.direction}</td><td>{t.entry}</td><td>{t.stop}</td>
+              <td>{t.target}</td><td>{t.qty}</td><td>{t.status}</td>
+              <td>{t.pnl !== null ? `$${Number(t.pnl).toFixed(2)}` : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </main>
+  );
+}

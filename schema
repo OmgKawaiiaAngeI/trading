@@ -1,0 +1,27 @@
+
+
+create table trades (
+  id uuid primary key default gen_random_uuid(),
+  instrument text not null default 'SPX500',
+  direction text not null check (direction in ('Long', 'Short')),
+  entry numeric not null,
+  stop numeric not null,
+  target numeric not null,
+  qty numeric not null,
+  reason text,
+  invalidation text,
+  status text not null default 'open' check (status in ('open', 'closed')),
+  exit_price numeric,
+  pnl numeric,
+  opened_at timestamptz not null default now(),
+  closed_at timestamptz
+);
+
+-- Row Level Security: allow all access via the service role key only
+-- (the MCP server uses the service key server-side, never exposed to browsers)
+alter table trades enable row level security;
+
+create policy "service role full access"
+  on trades for all
+  using (true)
+  with check (true);

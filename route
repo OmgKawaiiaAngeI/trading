@@ -1,0 +1,127 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { createClient } from '@supabase/supabase-js';
+import { z } from 'zod';
+
+export const runtime = 'nodejs';
+
+const supabase = createClient(
+  process.env.SUPABASE_URL,
+  process.env.SUPABASE_SERVICE_ROLE_KEY
+);
+
+function buildServer() {
+  const server = new McpServer({ name: 'trading-journal', version: '1.0.0' });
+
+  server.tool(
+    'log_trade',
+    'Log a new simulated paper trade to the journal.',
+    {
+      instrument: z.string().default('SPX500'),
+      direction: z.enum(['Long', 'Short']),
+      entry: z.number(),
+      stop: z.number(),
+      target: z.number(),
+      qty: z.number(),
+      reason: z.string().optional(),
+      invalidation: z.string().optional(),
+    },
+    async (args) => {
+      const { data, error } = await supabase.from('trades').insert({
+        instrument: args.instrument,
+        direction: args.direction,
+        entry: args.entry,
+        stop: args.stop,
+        target: args.target,
+        qty: args.qty,
+        reason: args.reason ?? null,
+        invalidation: args.invalidation ?? null,
+        status: 'open',
+      }).select().single();
+
+      if (error) {
+        return { content: [{ type: 'text', text: `Error logging trade: ${error.message}` }], isError: true };
+      }
+      return { content: [{ type: 'text', text: `Logged trade ${data.id}: ${data.direction} ${data.instrument} @ ${data.entry}` }] };
+    }
+  );
+
+  server.tool(
+    'close_trade',
+    'Close an open trade by id and record the exit price. Calculates and stores P/L automatically.',
+    {
+      id: z.string(),
+      exit_price: z.number(),
+    },
+    async (args) => {
+      const { data: trade, error: fetchErr } = await supabase
+        .from('trades').select('*').eq('id', args.id).single();
+
+      if (fetchErr || !trade) {
+        return { content: [{ type: 'text', text: `Trade not found: ${args.id}` }], isError: true };
+      }
+
+      const pnl = (trade.direction === 'Long'
+        ? args.exit_price - trade.entry
+        : trade.entry - args.exit_price) * trade.qty;
+
+      const { data, error } = await supabase.from('trades')
+        .update({ status: 'closed', exit_price: args.exit_price, pnl, closed_at: new Date().toISOString() })
+        .eq('id', args.id).select().single();
+
+      if (error) {
+        return { content: [{ type: 'text', text: `Error closing trade: ${error.message}` }], isError: true };
+      }
+      return { content: [{ type: 'text', text: `Closed trade ${data.id}. P/L: $${pnl.toFixed(2)}` }] };
+    }
+  );
+
+  server.tool(
+    'get_journal',
+    'Fetch all trades and summary stats (realized P/L, win rate, drawdown).',
+    {},
+    async () => {
+      const { data: trades, error } = await supabase.from('trades').select('*').order('opened_at');
+      if (error) {
+        return { content: [{ type: 'text', text: `Error: ${error.message}` }], isError: true };
+      }
+
+      const closed = trades.filter(t => t.status === 'closed');
+      const realizedPnl = closed.reduce((s, t) => s + Number(t.pnl), 0);
+      const wins = closed.filter(t => Number(t.pnl) > 0).length;
+      const winRate = closed.length ? (wins / closed.length) * 100 : null;
+
+      const STARTING_BALANCE = 500;
+      let equity = STARTING_BALANCE, peak = STARTING_BALANCE, maxDD = 0;
+      closed.forEach(t => {
+        equity += Number(t.pnl);
+        peak = Math.max(peak, equity);
+        maxDD = Math.max(maxDD, ((peak - equity) / peak) * 100);
+      });
+
+      const summary = {
+        balance: STARTING_BALANCE + realizedPnl,
+        realizedPnl,
+        winRate,
+        maxDrawdownPct: maxDD,
+        openCount: trades.length - closed.length,
+        closedCount: closed.length,
+      };
+
+      return { content: [{ type: 'text', text: JSON.stringify({ summary, trades }, null, 2) }] };
+    }
+  );
+
+  return server;
+}
+
+async function handler(request) {
+  const server = buildServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  await server.connect(transport);
+
+  const body = await request.json();
+  return transport.handleRequest(request, body);
+}
+
+export { handler as POST, handler as GET };
